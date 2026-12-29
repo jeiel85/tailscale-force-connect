@@ -1,6 +1,6 @@
 [package]
 name = "tailscale-force-connect"
-version = "1.10.1"
+version = "1.10.2"
 edition = "2024"
 license = "MIT"
 description = "Management window for tailscale-force-connect"
@@ -16,6 +16,15 @@ path = "src/main.rs"
 slint = { version = "1.18.1", default-features = false, features = ["std", "backend-winit", "renderer-software", "compat-1-2", "accessibility", "system-tray"] }
 serde_json = "1.0.154"
 winreg = "0.56.0"
+# 알림(토스트)과 새 버전 확인(HTTP)에 쓴다. Slint가 이미 쓰는 버전이라 새로 받는 크레이트는 없다.
+windows = { version = "0.62.2", features = [
+    "Data_Xml_Dom",
+    "Foundation",
+    "UI_Notifications",
+    "Web_Http",
+    "Web_Http_Filters",
+    "Web_Http_Headers",
+] }
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
     "Win32_UI_Shell",

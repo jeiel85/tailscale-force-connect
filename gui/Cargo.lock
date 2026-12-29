@@ -4218,12 +4218,13 @@ dependencies = [
 
 [[package]]
 name = "tailscale-force-connect"
-version = "1.10.1"
+version = "1.10.2"
 dependencies = [
  "embed-resource",
  "serde_json",
  "slint",
  "slint-build",
+ "windows",
  "windows-sys 0.61.2",
  "winreg",
 ]
