@@ -23,9 +23,9 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const DATA_DIR: &str = r"C:\ProgramData\TailscaleAutoConnect";
 /// 'tailscale status'를 기다리는 최대 시간. 서비스가 멈추면 응답하지 않아 화면이 마지막 상태에 머물렀다.
 const STATUS_TIMEOUT: Duration = Duration::from_secs(10);
-/// 새 버전 확인(PowerShell, 내부 HTTP 제한 15초)을 기다리는 최대 시간
-const UPDATE_CHECK_TIMEOUT: Duration = Duration::from_secs(45);
-/// 알림 한 번(PowerShell)을 기다리는 최대 시간. 알림 작업은 1분 제한이라
+/// 새 버전 확인(HTTP 요청)을 기다리는 최대 시간
+const UPDATE_CHECK_TIMEOUT: Duration = Duration::from_secs(20);
+/// 알림 한 번을 기다리는 최대 시간. 알림 작업은 1분 제한이라
 /// 상태 조회(10초) + 알림 두 번(멈춤 복구, 끊김)이 그 안에 끝나도록 짧게 둔다.
 const TOAST_TIMEOUT: Duration = Duration::from_secs(20);
 /// 최근 기록 줄 수. 칸 안에서 스크롤되므로 창 높이와 상관없다. 전체 기록은 [로그 폴더 열기]로 본다.
@@ -133,6 +133,7 @@ struct Snapshot {
 
 /// Windows 알림의 앱 ID. install.ps1이 시작 메뉴 바로가기에 같은 값을 기록한다.
 const APP_ID: &str = "TailscaleForceConnect.Manager";
+const LATEST_RELEASE_URL: &str = "https://api.github.com/repos/jeiel85/tailscale-force-connect/releases/latest";
 
 fn main() -> Result<(), slint::PlatformError> {
     // 창 없이 동작하는 모드. 예약 작업 'Tailscale Force Connect Update Check'가 --notify-update로 실행한다.
@@ -1072,24 +1073,53 @@ fn running_from_program_files() -> bool {
     exe_dir().to_string_lossy().eq_ignore_ascii_case(&app.to_string_lossy())
 }
 
-/// GitHub 최신 릴리스의 버전("v1.4.0" → "1.4.0"). Windows PowerShell로 조회한다(별도 HTTP 라이브러리를 넣지 않으려고).
+/// 다른 스레드에서 실행하고 timeout까지 기다린다. 넘으면 None(그 스레드는 버려 두며, 프로세스가 끝날 때 함께 끝난다).
+fn with_timeout<T: Send + 'static>(timeout: Duration, f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    rx.recv_timeout(timeout).ok()
+}
+
+/// GitHub 최신 릴리스의 버전("v1.4.0" → "1.4.0").
 fn latest_release_version() -> Option<String> {
     #[cfg(debug_assertions)]
     if let Ok(fake) = std::env::var("TFC_FAKE_LATEST") {
         return Some(fake); // 개발용: 업데이트 알림 화면 확인
     }
-    let script = "try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072 } catch { };         (Invoke-RestMethod -UseBasicParsing -TimeoutSec 15 -Uri 'https://api.github.com/repos/jeiel85/tailscale-force-connect/releases/latest'         -Headers @{ 'User-Agent' = 'tailscale-force-connect-updater'; 'Accept' = 'application/vnd.github+json' }).tag_name";
-    let (_, out) = run_with_timeout(
-        Command::new("powershell.exe")
-            .args(["-NoProfile", "-NonInteractive", "-Command", script])
-            // PowerShell 7에서 상속된 모듈 경로가 Windows PowerShell 5.1에 섞이지 않게 한다.
-            .env_remove("PSModulePath"),
-        UPDATE_CHECK_TIMEOUT,
-    )
-    .ok()?;
-    let tag = String::from_utf8_lossy(&out).trim().to_string();
-    let v = tag.trim_start_matches('v').to_string();
-    parse_version(&v).map(|_| v)
+    let json = with_timeout(UPDATE_CHECK_TIMEOUT, || http_get(LATEST_RELEASE_URL))?.ok()?;
+    release_version(&json)
+}
+
+/// 릴리스 조회 응답(JSON)에서 버전을 꺼낸다. 형식이 다르면 None.
+fn release_version(json: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    let version = v.get("tag_name")?.as_str()?.trim().trim_start_matches('v').to_string();
+    parse_version(&version).map(|_| version)
+}
+
+/// Windows 기본 HTTP 클라이언트로 받는다(시스템 프록시·인증서 저장소를 그대로 쓴다). 2xx가 아니면 오류.
+fn http_get(url: &str) -> windows::core::Result<String> {
+    use windows::{
+        Foundation::Uri,
+        Web::Http::{
+            Filters::{HttpBaseProtocolFilter, HttpCacheReadBehavior, HttpCacheWriteBehavior},
+            HttpClient,
+        },
+        core::HSTRING,
+    };
+    let filter = HttpBaseProtocolFilter::new()?;
+    filter.SetAllowUI(false)?; // 예약 작업에서 프록시 로그인 창 같은 것이 뜨지 않게 한다
+    let cache = filter.CacheControl()?;
+    cache.SetReadBehavior(HttpCacheReadBehavior::MostRecent)?;
+    cache.SetWriteBehavior(HttpCacheWriteBehavior::NoCache)?;
+    let client = HttpClient::Create(&filter)?;
+    let headers = client.DefaultRequestHeaders()?;
+    headers.TryAppendWithoutValidation(&HSTRING::from("User-Agent"), &HSTRING::from("tailscale-force-connect-updater"))?;
+    headers.TryAppendWithoutValidation(&HSTRING::from("Accept"), &HSTRING::from("application/vnd.github+json"))?;
+    let body = client.GetStringAsync(&Uri::CreateUri(&HSTRING::from(url))?)?.join()?;
+    Ok(body.to_string_lossy())
 }
 
 /// 사용자별 알림 기록을 두는 폴더 (%LOCALAPPDATA%\Tailscale Force Connect). 개발 빌드에서는 TFC_STATE_DIR로 바꾼다.
@@ -1413,7 +1443,7 @@ fn xml_escape(s: &str) -> String {
 }
 
 /// Windows 알림(토스트)을 띄운다. 누르면 tailscale-force-connect: 링크로 관리 창이 열린다.
-/// WinRT 바인딩을 넣지 않으려고 Windows PowerShell의 WinRT 지원을 쓴다. 띄웠으면 true.
+/// 띄웠으면 true.
 fn show_toast(title: &str, body: &str) -> bool {
     let xml = format!(
         "<toast activationType=\"protocol\" launch=\"tailscale-force-connect:update\">\
@@ -1422,39 +1452,19 @@ fn show_toast(title: &str, body: &str) -> bool {
         xml_escape(title),
         xml_escape(body)
     );
-    let script = format!(
-        "$ErrorActionPreference = 'Stop'\n\
-[void][Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]\n\
-[void][Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime]\n\
-$xml = New-Object Windows.Data.Xml.Dom.XmlDocument\n\
-$xml.LoadXml(@'\n{xml}\n'@)\n\
-$toast = New-Object Windows.UI.Notifications.ToastNotification $xml\n\
-[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{APP_ID}').Show($toast)\n"
-    );
-    run_with_timeout(
-        Command::new("powershell.exe")
-            .args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &encode_ps_command(&script)])
-            .env_remove("PSModulePath"),
-        TOAST_TIMEOUT,
-    )
-    .map(|(s, _)| s.success())
-    .unwrap_or(false)
+    with_timeout(TOAST_TIMEOUT, move || show_toast_xml(&xml)).is_some_and(|r| r.is_ok())
 }
 
-/// PowerShell -EncodedCommand 형식: UTF-16LE를 Base64로. 따옴표·한글이 명령줄에서 깨지지 않게 한다.
-fn encode_ps_command(script: &str) -> String {
-    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let bytes: Vec<u8> = script.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
-    let mut out = String::with_capacity((bytes.len() + 2) / 3 * 4);
-    for chunk in bytes.chunks(3) {
-        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
-        let n = (b[0] as u32) << 16 | (b[1] as u32) << 8 | b[2] as u32;
-        out.push(T[(n >> 18) as usize & 63] as char);
-        out.push(T[(n >> 12) as usize & 63] as char);
-        out.push(if chunk.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
-        out.push(if chunk.len() > 2 { T[n as usize & 63] as char } else { '=' });
-    }
-    out
+fn show_toast_xml(xml: &str) -> windows::core::Result<()> {
+    use windows::{
+        Data::Xml::Dom::XmlDocument,
+        UI::Notifications::{ToastNotification, ToastNotificationManager},
+        core::HSTRING,
+    };
+    let doc = XmlDocument::new()?;
+    doc.LoadXml(&HSTRING::from(xml))?;
+    let toast = ToastNotification::CreateToastNotification(&doc)?;
+    ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(APP_ID))?.Show(&toast)
 }
 
 fn parse_version(v: &str) -> Option<(u32, u32, u32)> {
@@ -2087,11 +2097,30 @@ mod tests {
     }
 
     #[test]
-    fn encoded_command() {
-        // [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes('ab'))
-        assert_eq!(encode_ps_command("ab"), "YQBiAA==");
-        // [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes('한')) == 'XNU=' (U+D55C → 5C D5)
-        assert_eq!(encode_ps_command("한"), "XNU=");
+    fn release_json() {
+        assert_eq!(release_version(r#"{"tag_name":"v1.4.0"}"#).as_deref(), Some("1.4.0"));
+        assert_eq!(release_version(r#"{"tag_name":"v1.4.0-beta"}"#), None);
+        assert_eq!(release_version(r#"{"message":"API rate limit exceeded"}"#), None);
+        assert_eq!(release_version("<html>"), None);
+    }
+
+    #[test]
+    fn timeout_helper() {
+        assert_eq!(with_timeout(Duration::from_secs(5), || 7), Some(7));
+        assert_eq!(with_timeout(Duration::from_millis(50), || std::thread::sleep(Duration::from_secs(1))), None);
+    }
+
+    /// 네트워크가 필요해 평소에는 건너뛴다: cargo test -- --ignored
+    #[test]
+    #[ignore]
+    fn latest_release_live() {
+        let json = http_get(LATEST_RELEASE_URL).unwrap();
+        assert!(release_version(&json).is_some(), "{json}");
+        assert!(http_get("https://api.github.com/repos/jeiel85/tailscale-force-connect/no-such-path").is_err());
+    }
+
+    #[test]
+    fn xml_escaping() {
         assert_eq!(xml_escape("<a&\"b\">"), "&lt;a&amp;&quot;b&quot;&gt;");
     }
 
