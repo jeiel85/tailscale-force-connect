@@ -12,7 +12,7 @@ $taskName    = 'Tailscale Auto Connect'
 $eventSource = 'TailscaleForceConnect'
 $logFile     = Join-Path $dir 'install.log'
 $watchTask   = 'Tailscale Auto Reconnect'
-$version     = '1.10.2'
+$version     = '1.10.3'
 $appDir      = Join-Path $env:ProgramFiles 'Tailscale Force Connect'   # 관리 앱(GUI)과 스크립트 원본
 $appExe      = 'TailscaleForceConnect.exe'
 $shortcut    = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\Tailscale Force Connect.lnk'
@@ -86,6 +86,29 @@ function Write-Report($m) {
     Write-Host $m
     if ($script:resultWriter) { $script:resultWriter.WriteLine($m) }
     if ($script:logReady) { Add-Content -LiteralPath $logFile -Value $m -Encoding UTF8 }
+}
+# $Source를 $DestDir에 덮어쓴다. 대상 파일이 다른 프로세스에 잡혀 있으면 $TimeoutSec초까지 0.5초마다 다시 시도한다.
+# 시도할 때마다 $BeforeTry를 먼저 실행한다. 잠김이 아닌 오류는 기다리지 않고 바로 던진다.
+function Copy-WhenUnlocked([string]$Source, [string]$DestDir, [scriptblock]$BeforeTry, [int]$TimeoutSec = 30) {
+    $name = Split-Path $Source -Leaf
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $waited = $false
+    while ($true) {
+        if ($BeforeTry) { & $BeforeTry }
+        try {
+            Copy-Item -LiteralPath $Source -Destination $DestDir -Force -ErrorAction Stop
+            if ($waited) { Write-Report "$name 잠김이 풀려 교체함 ($([Math]::Round($sw.Elapsed.TotalSeconds, 1))초 기다림)" }
+            return
+        } catch {
+            # Win32 오류 32(공유 위반), 33(잠금 위반)
+            if (@(32, 33) -notcontains ($_.Exception.HResult -band 0xFFFF)) { throw }
+            if ($sw.Elapsed.TotalSeconds -ge $TimeoutSec) {
+                throw "$name 파일을 다른 프로그램이 ${TimeoutSec}초 넘게 사용하고 있어 바꾸지 못했습니다. 잠시 뒤나 PC를 다시 시작한 뒤 다시 시도하세요. ($($_.Exception.Message))"
+            }
+            $waited = $true
+        }
+        Start-Sleep -Milliseconds 500
+    }
 }
 # 'tailscale status --json'의 BackendState. 서비스가 멈추면 응답하지 않을 수 있어 20초까지만 기다린다(업데이트가 멈추지 않도록).
 function Get-TsState {
@@ -239,13 +262,22 @@ try {
     } elseif (Test-Path -LiteralPath $srcExe) {
         # 업데이트할 때 관리 창이나 트레이 아이콘(모든 로그인 세션)이 떠 있으면 실행 파일을 덮어쓸 수 없으므로 닫는다.
         # 트레이는 1분 안에 연결 알림 작업이 새 버전으로 다시 띄운다(업데이트 뒤 다시 열린 관리 창은 바로 띄운다).
-        $running = Get-Process -Name ([IO.Path]::GetFileNameWithoutExtension($appExe)) -ErrorAction SilentlyContinue |
-            Where-Object { $_.Path -and ($_.Path -ieq (Join-Path $appDir $appExe)) }
-        if ($running) { $running | Stop-Process -Force; Start-Sleep -Seconds 1; Write-Report '열려 있던 관리 창·트레이 아이콘을 닫음 (업데이트)' }
+        # 닫은 직후에도 파일이 잠시 잠겨 있을 수 있고(2026-12-30 1초 뒤 실패를 겪음), 복사하기 전에 알림 작업이 트레이를 다시 띄울 수도 있다.
+        # 그래서 복사가 될 때까지 떠 있는 것을 다시 닫으며 시도한다.
+        $script:closeReported = $false
+        $closeApp = {
+            $running = Get-Process -Name ([IO.Path]::GetFileNameWithoutExtension($appExe)) -ErrorAction SilentlyContinue |
+                Where-Object { $_.Path -and ($_.Path -ieq (Join-Path $appDir $appExe)) }
+            if ($running) {
+                $running | Stop-Process -Force -ErrorAction SilentlyContinue   # 그 사이 스스로 끝났으면 넘어간다
+                # 다시 시도할 때마다 적으면 업데이트 오류 창(마지막 15줄)이 이 줄로 가득 차므로 한 번만 적는다.
+                if (-not $script:closeReported) { Write-Report '열려 있던 관리 창·트레이 아이콘을 닫음 (업데이트)'; $script:closeReported = $true }
+            }
+        }
         New-Item -ItemType Directory -Force -Path $appDir | Out-Null
         $appFiles = @($appExe, 'install.ps1', 'uninstall.ps1', 'connect.ps1', 'update.ps1')
         foreach ($f in $appFiles) {
-            Copy-Item -LiteralPath (Join-Path $PSScriptRoot $f) -Destination $appDir -Force
+            Copy-WhenUnlocked -Source (Join-Path $PSScriptRoot $f) -DestDir $appDir -BeforeTry $(if ($f -eq $appExe) { $closeApp })
         }
         # 이전 버전에만 있던 파일이 남지 않게 목록 밖의 파일은 지운다. 폴더(업데이트·설치 중인 임시 폴더 등)는 건드리지 않는다.
         # Program Files 아래라 관리자만 파일을 만들 수 있으므로 링크를 따라갈 걱정은 없다.
