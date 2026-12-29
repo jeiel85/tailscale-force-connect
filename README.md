@@ -211,7 +211,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 | 파일 | 역할 |
 |---|---|
 | `connect.ps1` | 부팅 때 실행되는 본체입니다. 서비스가 꺼져 있으면 켜고, 연결될 때까지 최대 10분 동안 10초 간격으로 `tailscale up`을 실행합니다. 결과는 로그 파일과 이벤트 로그에 남깁니다. `-Watch`는 감시 작업이, `-Heal`(서비스 바로 재시작)은 관리 창의 [Tailscale 다시 시작] 버튼이 실행합니다. |
-| `tests/*.ps1` | 관리자 권한·실제 Tailscale 없이 돌리는 시험입니다. `watch-verdict.ps1`(감시 판정, 서비스 경로 해석), `update-helpers.ps1`(업데이트 버전 판단·되돌리기), `web-install.ps1`(한 줄 설치·제거의 무결성 확인, `-Network`면 실제 릴리스로 SHA-256 확인). 릴리스 zip에는 들어가지 않습니다. |
+| `tests/*.ps1` | 관리자 권한·실제 Tailscale 없이 돌리는 시험입니다. `watch-verdict.ps1`(감시 판정, 서비스 경로 해석), `update-helpers.ps1`(업데이트 버전 판단·되돌리기), `install-copy.ps1`(잠긴 파일을 기다려 교체), `web-install.ps1`(한 줄 설치·제거의 무결성 확인, `-Network`면 실제 릴리스로 SHA-256 확인). 릴리스 zip에는 들어가지 않습니다. |
 | `install.ps1` | `connect.ps1`을 `C:\ProgramData\TailscaleAutoConnect\`에 복사하고, Unattended 모드를 켜고, 이벤트 로그 원본과 예약 작업(부팅 시 연결, 자동 재연결·멈춤 감시, 알림)을 등록한 뒤 동작을 확인합니다. |
 | `uninstall.ps1` | 예약 작업, 설치 폴더, 관리 앱, 이벤트 로그 원본, 사용자별 알림 기록을 지우고 결과를 보여 줍니다. Tailscale 본체와 Unattended 설정은 건드리지 않습니다. |
 | `TailscaleForceConnect.exe --watch-notify` / `--notify-update` / `--notify-test` | 창 없이 끊김·재연결 알림 / 새 버전 알림(로그인 직후면 관리 창을 엶) / 시험 알림을 띄웁니다(예약 작업이 실행). `--watch-notify`는 트레이 아이콘이 떠 있지 않으면 띄웁니다. |

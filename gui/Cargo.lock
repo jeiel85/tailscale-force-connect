@@ -4218,7 +4218,7 @@ dependencies = [
 
 [[package]]
 name = "tailscale-force-connect"
-version = "1.10.2"
+version = "1.10.3"
 dependencies = [
  "embed-resource",
  "serde_json",
