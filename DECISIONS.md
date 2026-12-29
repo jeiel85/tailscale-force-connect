@@ -2,6 +2,26 @@
 
 되돌리기 어려운 결정(주요 의존성, 설치 위치, 배포 형식)만 남깁니다.
 
+## 2026-12-30 V3가 계속 알리는 PC에서는 관리 앱 없이 스크립트만 쓴다
+
+**문제:** v1.10.2를 설치한 다음 날(07:57)에도 V3 "프로그램 실행 알림"이 다시 떴다. 새 릴리스와 무관하게, 1분마다 도는 알림 작업이
+`TailscaleForceConnect.exe --watch-notify`를 실행하는 순간이었다. 숨은 PowerShell을 없앤 것(v1.10.2)으로는 막지 못했다.
+
+**결정:** 그런 PC에서는 관리 앱만 지우고 자동 연결은 남긴다. 부팅 연결·재연결·멈춤 감시는 SYSTEM 예약 작업이 `connect.ps1`로 하므로 exe가 없어도 된다.
+V3가 알린 것은 지금까지 exe뿐이고 `connect.ps1`은 잡힌 적이 없다. V3 예외 등록은 이 알림에 효과가 있는지 확인되지 않아 택하지 않았다.
+
+- **지운 것:** `C:\Program Files\Tailscale Force Connect\`, 예약 작업 `Tailscale Force Connect Status Alert`·`Tailscale Force Connect Update Check`,
+  시작 메뉴 바로가기, `HKLM\SOFTWARE\Classes\tailscale-force-connect`.
+- **남긴 것:** 예약 작업 `Tailscale Auto Connect`·`Tailscale Auto Reconnect`, `C:\ProgramData\TailscaleAutoConnect\`(제거용 `uninstall.ps1` 포함).
+- **없어지는 기능:** 관리 창, 트레이 아이콘, Windows 알림, 자동 업데이트. 연결 상태는 Tailscale 자체 트레이로 본다.
+- **확인:** 지운 뒤에도 감시 작업이 1분마다 `watch-last.json`을 갱신하고 Tailscale이 온라인인 것을 봤다. 재부팅 뒤 자동 연결은 시험하지 않았다.
+
+**알고 있는 한계:**
+
+- 웹 한 줄 설치를 다시 실행하면 exe도 다시 설치된다. `install.ps1`은 패키지에 exe가 없으면 스크립트만 설치하지만, 릴리스 zip에는 항상 exe가 있고
+  exe를 빼는 설치 옵션은 없다. 이번에는 위 항목을 직접 지웠다. 같은 일이 다른 PC에서도 생기면 옵션을 만드는 것을 검토한다.
+- 자동 업데이트가 없으므로 `connect.ps1`의 수정은 직접 설치해야 반영된다.
+
 ## 2026-12-29 무료 코드 서명(SignPath Foundation)은 지금 신청하지 않는다
 
 **문제:** v1.10.2에서 숨은 PowerShell을 없앤 뒤에도 V3가 `TailscaleForceConnect.exe` 실행을 알렸다.
