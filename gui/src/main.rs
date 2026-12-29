@@ -903,11 +903,21 @@ fn log_tone(text: &str) -> i32 {
 
 fn fast_startup_enabled() -> bool {
     use winreg::{RegKey, enums::HKEY_LOCAL_MACHINE};
-    RegKey::predef(HKEY_LOCAL_MACHINE)
-        .open_subkey(r"SYSTEM\CurrentControlSet\Control\Session Manager\Power")
-        .and_then(|k| k.get_value::<u32, _>("HiberbootEnabled"))
-        .map(|v| v == 1)
-        .unwrap_or(false)
+    let read = |key: &str, name: &str| {
+        RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(key).and_then(|k| k.get_value::<u32, _>(name)).ok()
+    };
+    let power = r"SYSTEM\CurrentControlSet\Control\Power";
+    fast_startup_active(
+        read(r"SYSTEM\CurrentControlSet\Control\Session Manager\Power", "HiberbootEnabled"),
+        read(power, "HibernateEnabled").or_else(|| read(power, "HibernateEnabledDefault")),
+    )
+}
+
+/// 빠른 시작은 최대 절전 모드가 켜져 있어야 동작한다. 최대 절전 모드를 끄면(powercfg /h off) HiberbootEnabled는 1로 남지만
+/// 전원 옵션에서 '빠른 시작 켜기' 항목이 사라지므로, 경고하면 끌 수 없는 것을 끄라고 하게 된다.
+/// hibernate 값이 없으면 켜진 것으로 본다(놓치는 것보다 알리는 쪽).
+fn fast_startup_active(hiberboot: Option<u32>, hibernate: Option<u32>) -> bool {
+    hiberboot == Some(1) && hibernate != Some(0)
 }
 
 /// connect.ps1과 같은 방식: 서비스(tailscaled.exe)와 같은 폴더의 tailscale.exe, 없으면 기본 경로.
@@ -2155,6 +2165,15 @@ mod tests {
         assert_eq!(launch_mode(&a(&["\"tailscale-force-connect:x\"", "--watch-notify"])), LaunchMode::Window);
         assert_eq!(launch_mode(&a(&["--tray"])), LaunchMode::Tray);
         assert_eq!(launch_mode(&a(&["tailscale-force-connect:x", "--tray"])), LaunchMode::Window);
+    }
+
+    #[test]
+    fn fast_startup_needs_hibernation() {
+        assert!(fast_startup_active(Some(1), Some(1)));
+        assert!(!fast_startup_active(Some(1), Some(0)), "최대 절전 모드를 끄면 HiberbootEnabled가 1로 남아도 동작하지 않는다");
+        assert!(!fast_startup_active(Some(0), Some(1)));
+        assert!(!fast_startup_active(None, Some(1)));
+        assert!(fast_startup_active(Some(1), None), "값이 없으면 켜진 것으로 본다");
     }
 
     #[test]
